@@ -24,7 +24,7 @@ function sd_own_row(string $table, int $id, array $u): array
 const SETUP_OPEN = ['state', 'password_change', 'notif_read', 'notif_read_all', 'sdm_add', 'sdm_update', 'sdm_active', 'sdm_train_add', 'sdm_train_del', 'sdm_foto',
     'alat_add', 'alat_update', 'alat_active', 'bhp_add', 'bhp_newlot', 'bhp_update', 'bhp_del', 'risk_save', 'kop_upload', 'sdm_pin'];
 /* Isian Lembar kerja QC dan Kasus oleh akun laboratorium wajib memakai PIN personel (sesi petugas) */
-const PIN_ACTS = ['sheet_create', 'sheet_level', 'level_bhp', 'reagen_pick', 'sheet_meta', 'level_active', 'run_add', 'run_value', 'run_excl', 'run_reason', 'reagen_lot', 'new_lot',
+const PIN_ACTS = ['sheet_create', 'sheet_delete', 'sheet_level', 'level_bhp', 'reagen_pick', 'sheet_meta', 'level_active', 'run_add', 'run_value', 'run_excl', 'run_reason', 'reagen_lot', 'new_lot',
     'sheet_comment', 'case_comment', 'case_mode', 'case_close_warn', 'case_findings', 'case_corrections', 'case_close'];
 
 try {
@@ -89,14 +89,55 @@ try {
             foreach (['kontrol', 'reagen'] as $jn)
                 need((bool)qval("SELECT COUNT(*) FROM bhp WHERE puskesmas_id = ? AND jenis = ? AND kategori = ? AND status = 'tersedia'", [$u['puskesmas_id'], $jn, $p['kategori']]), 'galat.bhp_kosong_' . $jn, 400);
             need(!qval("SELECT COUNT(*) FROM sheets WHERE puskesmas_id = ? AND param_id = ? AND alat_id = ? AND status = 'aktif'", [$u['puskesmas_id'], $p['id'], $al['id']]), 'galat.lembar_sudah_ada', 400);
-            $names = $p['kategori'] === 'Kimia' ? [t('level.kimia1'), t('level.kimia2')] : [t('level.hema1'), t('level.hema2'), t('level.hema3')];
-            $lv = (string)($d['lv'] ?? 'all');
-            $nAct = $lv === 'all' ? count($names) : max(1, min((int)$lv, count($names)));
+            // level = teks "Level" bahan kontrol tersedia di Sumber Daya BHP (kategori sama) yang dicentang; jumlah ideal tetap 2 (Kimia) / 3 (Hematologi)
+            $maxL = $p['kategori'] === 'Kimia' ? 2 : 3;
+            $ctl = qall("SELECT * FROM bhp WHERE puskesmas_id = ? AND jenis = 'kontrol' AND kategori = ? AND status = 'tersedia' ORDER BY id", [$u['puskesmas_id'], $p['kategori']]);
+            $pil = array_values(array_unique(array_filter(array_map(fn($x) => trim((string)$x), (array)($d['levels'] ?? [])), fn($x) => $x !== '')));
+            need(count($pil) >= 1, 'galat.pilih_level', 400);
+            need(count($pil) <= $maxL, 'galat.data_tidak_valid', 400);
             $levels = [];
-            foreach ($names as $i => $nm) $levels[] = ['name' => $nm, 'bhpId' => null, 'control' => '', 'lot' => '', 'edPabrik' => '', 'edBuka' => '', 'mean' => null, 'sd' => null, 'active' => $i < $nAct];
-            $id = sp_insert('sheets', ['puskesmas_id' => $u['puskesmas_id'], 'param_id' => $p['id'], 'alat_id' => $al['id'], 'kategori' => $p['kategori'], 'max_levels' => count($names), 'levels' => jenc($levels), 'satuan' => $p['satuan'], 'status' => 'aktif', 'created_at' => today_str(), 'reagen_events' => '[]']);
+            foreach ($pil as $nm) {
+                $cocok = array_values(array_filter($ctl, fn($b) => trim((string)$b['level']) === $nm));
+                need((bool)$cocok, 'galat.data_tidak_valid', 400);
+                $b = count($cocok) === 1 ? $cocok[0] : null;   // satu bahan kontrol untuk level ini: langsung terpasang
+                $levels[] = ['name' => $nm, 'bhpId' => $b ? (int)$b['id'] : null, 'control' => $b ? $b['nama'] : '', 'lot' => $b ? $b['lot'] : '', 'edPabrik' => $b ? (string)$b['ed'] : '', 'edBuka' => '', 'mean' => null, 'sd' => null, 'active' => true];
+            }
+            $id = sp_insert('sheets', ['puskesmas_id' => $u['puskesmas_id'], 'param_id' => $p['id'], 'alat_id' => $al['id'], 'kategori' => $p['kategori'], 'max_levels' => $maxL, 'levels' => jenc($levels), 'satuan' => $p['satuan'], 'status' => 'aktif', 'created_at' => today_str(), 'reagen_events' => '[]']);
             audit('sheet_create', ['id' => $id]);
             $result = ['id' => $id];
+            break;
+        case 'sheet_delete':
+            // hapus permanen oleh admin lab binaan (PIN personel): lembar dibuat di bulan berjalan ATAU belum berganti lot
+            need($isB);
+            $sid = int_in($d, 'sheetId');
+            $sh = sheet_row($sid);
+            need($sh && (int)$sh['puskesmas_id'] === (int)$u['puskesmas_id'], 'galat.lembar_tidak_ada', 404);
+            $alasan = trim((string)($d['alasan'] ?? ''));
+            need(mb_strlen($alasan) >= 10 && mb_strlen($alasan) <= 500, 'bl.galat.alasan_hapus', 400);
+            $bulanIni = substr((string)$sh['created_at'], 0, 7) === substr(today_str(), 0, 7);
+            $gantiLot = (bool)qval('SELECT COUNT(*) FROM sheets WHERE prev_id = ?', [$sid]);
+            need($bulanIni || !$gantiLot, 'galat.lembar_tak_bisa_hapus', 400);
+            $nRun = (int)qval('SELECT COUNT(*) FROM runs WHERE sheet_id = ?', [$sid]);
+            $caseIds = array_map(fn($r) => (int)$r['id'], qall('SELECT id FROM cases WHERE sheet_id = ?', [$sid]));
+            $matriks = matrix_name($sh);
+            sp_db()->beginTransaction();
+            try {
+                foreach ($caseIds as $cid) {
+                    q("DELETE FROM comments WHERE target = 'case' AND target_id = ?", [$cid]);
+                    $nids = array_map(fn($r) => (int)$r['id'], qall('SELECT id FROM notifs WHERE link = ?', ['kasus-' . $cid]));
+                    foreach ($nids as $nid) q('DELETE FROM notif_reads WHERE notif_id = ?', [$nid]);
+                    q('DELETE FROM notifs WHERE link = ?', ['kasus-' . $cid]);
+                }
+                q('DELETE FROM cases WHERE sheet_id = ?', [$sid]);
+                q("DELETE FROM comments WHERE target = 'sheet' AND target_id = ?", [$sid]);
+                foreach (qall('SELECT id FROM notifs WHERE link = ?', ['lembar-' . $sid]) as $n) q('DELETE FROM notif_reads WHERE notif_id = ?', [(int)$n['id']]);
+                q('DELETE FROM notifs WHERE link = ?', ['lembar-' . $sid]);
+                q('DELETE FROM runs WHERE sheet_id = ?', [$sid]);
+                q('UPDATE sheets SET prev_id = NULL WHERE prev_id = ?', [$sid]);
+                q('DELETE FROM sheets WHERE id = ?', [$sid]);
+                sp_db()->commit();
+            } catch (Throwable $e) { sp_db()->rollBack(); throw $e; }
+            audit('sheet_delete', ['id' => $sid, 'matriks' => $matriks, 'dibuat' => $sh['created_at'], 'status' => $sh['status'], 'hasil' => $nRun, 'kasus' => count($caseIds), 'alasan' => $alasan]);
             break;
         case 'sheet_level':
         case 'level_bhp':

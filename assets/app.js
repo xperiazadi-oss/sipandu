@@ -144,7 +144,7 @@ var App = (function () {
     h += '<div class="card"><h3>' + esc(t('qc.buat_baru')) + '</h3>' + (alats.length ? petugasBar() + '<div class="form">' +
       '<label class="f">' + esc(t('qc.parameter')) + '<select id="nsParam">' + C.S.params.map(function (p) { return opt(p.id, p.name + ' (' + p.cat + ')'); }).join('') + '</select></label>' +
       '<label class="f">' + esc(t('qc.alat')) + '<select id="nsAlat">' + alats.map(function (a) { return opt(a.id, a.name + ' – ' + a.cat); }).join('') + '</select></label>' +
-      '<label class="f">' + esc(t('qc.level_tersedia')) + '<select id="nsLv">' + opt('all', t('qc.lv_semua')) + opt('1', t('qc.lv_1')) + opt('2', t('qc.lv_2')) + '</select></label>' +
+      '<div class="f"><span>' + esc(t('qc.level_tersedia')) + '</span><div id="nsLvBox">' + levelBox(C.S.params[0] && C.S.params[0].id) + '</div></div>' +
       '<div><button class="btn" data-act="newSheet">' + esc(t('qc.tombol_buat')) + '</button></div></div><p class="small muted">' + esc(t('qc.catatan_level')) + '</p>' : '<p class="muted">' + esc(t('qc.belum_ada_alat')) + '</p>') + '</div>';
     if (closed.length) h += '<div class="card"><h3>' + esc(t('qc.lembar_ditutup')) + '</h3>' + sheetTable(closed) + '</div>';
     return h;
@@ -186,6 +186,10 @@ var App = (function () {
     var locked = sh.runs.length > 0;
     var h = '<div class="row"><div class="sp"><div class="small muted">' + esc(C.pkm(sh.pkmId).name) + ' · ' + esc(t('qc.judul')) + '</div><h2>' + esc(p.name) + ' <span class="muted" style="font-weight:400">· ' + esc(C.alat(sh.alatId).name) + '</span></h2></div>' +
       (sh.status === 'aktif' ? chip(t('lembar.lembar_aktif'), 'ok') : chip(t('lembar.ditutup_pada', { tgl: sh.closedAt, alasan: sh.closeReason }), 'muted')) + '</div>';
+    // hapus permanen: admin lab binaan, lembar bulan berjalan atau belum berganti lot
+    var gantiLot = C.S.sheets.some(function (x) { return String(x.prevId) === String(sh.id); });
+    if (u.role === 'binaan' && String(u.pkmId) === String(sh.pkmId) && (String(sh.createdAt || '').slice(0, 7) === C.today().slice(0, 7) || !gantiLot))
+      h += '<div class="row" style="justify-content:flex-end;margin:-4px 0 6px"><button class="btn d s" data-act="sheetDelete" data-id="' + sh.id + '">' + esc(t('lembar.hapus')) + '</button></div>';
     if (sh.prevId) h += '<p class="small muted">' + esc(t('lembar.lanjutan')) + ' <a href="#lembar-' + sh.prevId + '">' + esc(t('lembar.lembar_sebelumnya')) + '</a></p>';
     h += petugasBar();
     var ni = C.notIdeal(sh);
@@ -381,6 +385,16 @@ var App = (function () {
   }
 
   /* ---------- Sesi petugas (PIN personel) untuk Lembar kerja QC & Kasus ---------- */
+  /* pilihan level saat membuat lembar: teks "Level" bahan kontrol tersedia di Sumber Daya BHP (kategori parameter) */
+  function levelBox(paramId) {
+    var p = C.param(paramId), u = C.me(), grup = {}, urut = [];
+    (C.S.bhp || []).filter(function (b) { return b.jenis === 'kontrol' && b.status === 'tersedia' && b.cat === p.cat && String(b.pkmId) === String(u.pkmId) && String(b.level || '').trim(); })
+      .forEach(function (b) { var k = String(b.level).trim(); if (!grup[k]) { grup[k] = []; urut.push(k); } grup[k].push(b); });
+    if (!urut.length) return '<p class="small muted">' + esc(t('qc.level_kosong')) + ' <a href="#sd-bhp">' + esc(t('menu.sd_bhp')) + '</a></p>';
+    return urut.map(function (k) {
+      return '<label class="small" style="display:block;margin:2px 0"><input type="checkbox" data-nslv="' + esc(k) + '" data-max="' + (p.cat === 'Kimia' ? 2 : 3) + '"> <b>' + esc(k) + '</b> <span class="muted">' + esc(grup[k].map(function (b) { return b.name + ' · LOT ' + b.lot; }).join('; ')) + '</span></label>';
+    }).join('');
+  }
   function petugasBar() {
     if (C.me().role !== 'binaan') return '';
     var p = C.S.petugas, info = '<span class="small muted">' + esc(t('petugas.info', { n: C.S.petugasIdleMin || 30 })) + '</span>';
@@ -564,7 +578,20 @@ var App = (function () {
     petugasMasuk: function () { petugasModal(); },
     petugasKeluar: function () { C.api('petugas_keluar', {}).then(function () { keepScroll(); render(); }); },
     sdmPin: function (el) { var x = C.byId(C.S.personel, el.dataset.id); if (x) pinModal(x); },
-    newSheet: function () { call('sheet_create', { paramId: +$('#nsParam').value, alatId: +$('#nsAlat').value, lv: $('#nsLv').value }).then(function (r) { go('lembar-' + r.id); }); },
+    newSheet: function () {
+      var lv = Array.prototype.map.call(document.querySelectorAll('[data-nslv]:checked'), function (x) { return x.dataset.nslv; });
+      if (!lv.length) return toast(t('galat.pilih_level'), true);
+      call('sheet_create', { paramId: +$('#nsParam').value, alatId: +$('#nsAlat').value, levels: lv }).then(function (r) { go('lembar-' + r.id); });
+    },
+    sheetDelete: function (el) {
+      var sh = C.byId(C.S.sheets, el.dataset.id), n = (C.cachedSheet(sh.id) || {}).runs;
+      var matriks = C.param(sh.paramId).name + ' · ' + C.alat(sh.alatId).name;
+      var m = modal('<h3>' + esc(t('lembar.hapus_judul')) + '</h3><p>' + esc(t('lembar.hapus_isi', { matriks: matriks, n: n ? n.length : 0 })) + '</p><label class="f">' + esc(t('lembar.hapus_alasan')) + '<textarea class="inp" id="shDelWhy" rows="3" maxlength="500"></textarea></label><div class="row" style="margin-top:10px"><span class="sp"></span><button class="btn o" data-close>' + esc(t('umum.batal')) + '</button><button class="btn d" id="shDelOK" disabled>' + esc(t('lembar.hapus')) + '</button></div>');
+      var w = $('#shDelWhy', m), ok = $('#shDelOK', m);
+      w.oninput = function () { ok.disabled = w.value.trim().length < 10; };
+      w.focus();
+      ok.onclick = function () { m.remove(); C.api('sheet_delete', { sheetId: sh.id, alasan: w.value.trim() }).then(function () { toast(t('lembar.terhapus')); go('qc'); }, function (e) { toast(e.message, true); render(); }); };
+    },
     lvActive: function (el) { var id = sheetIdFromRoute(); keepScroll(); C.invalidate(id); call('level_active', { sheetId: +id, i: +el.dataset.i, v: el.checked }); },
     addRun: function (el) {
       var sh = C.cachedSheet(el.dataset.id), vals = [];
@@ -649,6 +676,8 @@ var App = (function () {
 
   function onChange(e) {
     var el = e.target, d = el.dataset, r = route();
+    if (el.id === 'nsParam') { var box = $('#nsLvBox'); if (box) box.innerHTML = levelBox(+el.value); return; }
+    if (d.nslv != null) { var on = document.querySelectorAll('[data-nslv]:checked').length; document.querySelectorAll('[data-nslv]').forEach(function (x) { x.disabled = !x.checked && on >= +x.dataset.max; }); return; }
     for (var xi = 0; xi < EXT_CHANGE.length; xi++) if (EXT_CHANGE[xi](el, d, r) === true) return;
     if (el.id === 'nuPkm') { var lb = $('#nuLainBox'); if (lb) lb.style.display = el.value === 'lain' ? '' : 'none'; if (el.value === 'lain') $('#nuPkmLain').focus(); return; }
     if (d.act === 'month') { ui.month[d.id] = el.value; keepScroll(); render(); return; }

@@ -102,7 +102,7 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   ok(/Lengkapi data awal/.test(await txt(B)) && !/Beranda · Puskesmas Baru Ilir/.test(await txt(B)), 'Binaan setelah ganti sandi: wajib isi data awal (beranda terkunci)');
   await go(B, 'qc'); ok(/Lengkapi data awal/.test(await txt(B)) && !(await B.locator('#nsParam').count()), 'Menu QC terkunci sebelum data awal lengkap');
   ok(await B.locator('.nav a.lock').count() >= 3 && (await B.locator('.nav a[href="' + (process.env.BL_URL || 'http://127.0.0.1:8098/') + '"]:not(.lock)').count()) === 1 && (await B.locator('.nav a.dev').count()) >= 4 && !(await B.locator('.nav a.lock[href="#sd-sdm"]').count()) && !(await B.locator('.nav a.lock[href="#risiko"]').count()) && !(await B.locator('.nav a.lock[href="#kop"]').count()), 'Menu terbuka: Sumber Daya, Manajemen Risiko, Kop; lainnya terkunci');
-  const g1 = await api(B, 'sheet_create', { paramId: 1, alatId: 1, lv: 'all' }); ok(!g1.ok && /Lengkapi dulu/.test(g1.e), 'Server menolak aksi QC sebelum data awal lengkap');
+  const g1 = await api(B, 'sheet_create', { paramId: 1, alatId: 1, levels: ['Level 1', 'Level 2'] }); ok(!g1.ok && /Lengkapi dulu/.test(g1.e), 'Server menolak aksi QC sebelum data awal lengkap');
   // SDM + foto
   await go(B, 'sd-sdm'); await B.fill('#nsdN', 'Ani ATLM'); await B.fill('#nsdJ', 'Penanggung jawab lab'); await B.click('[data-act=sdmAdd]'); await B.waitForTimeout(500);
   ok(!(await B.locator('.modal').count()), 'Personel disimpan tanpa sub-akun (pembelajaran memakai akun subdomain sendiri)');
@@ -148,7 +148,7 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   const alX = (await api(B, 'alat_add', { name: 'Fotometer Cadangan', cat: 'Kimia' })).r.id;
   ok(await B.evaluate(() => Core.S.setup.done), 'Alat baru tanpa penilaian tidak mengunci akun kembali');
   // ---- PIN personel & sesi petugas (Lembar kerja QC & Kasus)
-  const np = await api(B, 'sheet_create', { paramId: 1, alatId: alK, lv: 'all' }); ok(!np.ok && /Masukkan PIN petugas/.test(np.e), 'Isian Lembar kerja tanpa sesi petugas ditolak');
+  const np = await api(B, 'sheet_create', { paramId: 1, alatId: alK, levels: ['Level 1', 'Level 2'] }); ok(!np.ok && /Masukkan PIN petugas/.test(np.e), 'Isian Lembar kerja tanpa sesi petugas ditolak');
   await go(B, 'qc'); ok(/Masukkan PIN petugas untuk mengisi/.test(await txt(B)) && /berakhir setelah 30 menit/.test(await txt(B)), 'Bilah petugas tampil di halaman Lembar kerja');
   await B.click('[data-act=petugasMasuk]'); ok(/Belum ada personel aktif yang ber-PIN/.test(await B.evaluate(() => [...document.querySelectorAll('.toast')].map(x => x.textContent).join(' '))), 'Tanpa personel ber-PIN: pesan arahan ke SDM');
   await go(B, 'sd-sdm-' + perId); ok(/PIN belum diatur/.test(await txt(B)), 'Detail personel: PIN belum diatur');
@@ -167,16 +167,22 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   ok((await B.evaluate(() => Core.S.petugas && Core.S.petugas.name)) === 'Ani ATLM', 'Percobaan gagal personel lain tidak mengganti petugas aktif');
   await api(B, 'sdm_update', { id: pc, k: 'active', v: false });
   await api(B, 'sdm_pin', { id: +perId, pin: '864200', pin2: '864200' });
-  const ex = await api(B, 'sheet_create', { paramId: 1, alatId: alK, lv: 'all' });
+  const ex = await api(B, 'sheet_create', { paramId: 1, alatId: alK, levels: ['Level 1', 'Level 2'] });
   ok(!ex.ok && /Masukkan PIN petugas/.test(ex.e) && !(await B.evaluate(() => Core.S.petugas)), 'PIN diganti: sesi petugas berakhir, bilah ikut kosong');
   ok((await api(B, 'petugas_masuk', { personelId: +perId, pin: '864200' })).ok, 'Masuk lagi dengan PIN baru');
-  const nx = await api(B, 'sheet_create', { paramId: 1, alatId: alX, lv: 'all' }); ok(!nx.ok && /belum dinilai/.test(nx.e), 'Alat belum dinilai risikonya tidak bisa dipakai untuk lembar QC');
+  const nx = await api(B, 'sheet_create', { paramId: 1, alatId: alX, levels: ['Level 1', 'Level 2'] }); ok(!nx.ok && /belum dinilai/.test(nx.e), 'Alat belum dinilai risikonya tidak bisa dipakai untuk lembar QC');
   await go(B, 'qc'); ok(/belum dinilai risikonya/.test(await txt(B)) && !(await B.locator(`#nsAlat option[value="${alX}"]`).count()), 'Halaman QC memberi peringatan alat belum dinilai');
   await api(B, 'alat_active', { id: alX, v: false });
   await go(B, 'qc');
-  await B.selectOption('#nsParam', '1'); await B.selectOption('#nsAlat', String(alK)); await B.click('[data-act=newSheet]'); await B.waitForTimeout(500);
+  await B.selectOption('#nsParam', '1'); await B.selectOption('#nsAlat', String(alK)); await B.waitForTimeout(200);
+  ok((await B.evaluate(() => [...document.querySelectorAll('[data-nslv]')].map(x => x.dataset.nslv).join('|'))) === 'Level 1|Level 2', 'Pilihan level = teks Level bahan kontrol kategori yang sesuai di Sumber Daya BHP');
+  await B.click('[data-act=newSheet]'); await B.waitForTimeout(400); ok(/Pilih minimal satu level kontrol/.test(await B.evaluate(() => [...document.querySelectorAll('.toast')].map(x => x.textContent).join(' '))), 'Tanpa level dicentang ditolak');
+  ok(!(await api(B, 'sheet_create', { paramId: 1, alatId: alK, levels: ['Low'] })).ok, 'Level yang tidak ada di BHP kategori ini ditolak server');
+  await B.check('[data-nslv="Level 1"]'); await B.check('[data-nslv="Level 2"]');
+  await B.click('[data-act=newSheet]'); await B.waitForTimeout(500);
   const sid = await B.evaluate(() => location.hash.slice(8));
-  ok(/Kontrol presisi/.test(await txt(B)) && sid, 'Lembar Glukosa dibuat');
+  ok(/Kontrol presisi/.test(await txt(B)) && sid && /Tgl Buka/.test(await txt(B)) && !/ED buka/.test(await txt(B)), 'Lembar Glukosa dibuat; kolom "Tgl Buka"');
+  ok(await B.evaluate(id => { const s = Core.byId(Core.S.sheets, id); return s.maxLevels === 2 && s.levels.map(l => l.name).join('|') === 'Level 1|Level 2' && s.levels[0].lot === 'GLU-1' && s.levels[1].lot === 'GLU-2'; }, sid), 'Level lembar = teks yang dicentang; bahan kontrol tunggal langsung terpasang');
   const idN = await B.evaluate(() => Core.S.bhp.find(b => b.lot === 'GLU-1').id), idP = await B.evaluate(() => Core.S.bhp.find(b => b.lot === 'GLU-2').id);
   ok(!(await B.locator(`[data-lvbhp="0"] option[value="${await B.evaluate(() => Core.S.bhp.find(b => b.lot === 'HL-1').id)}"]`).count()), 'Pilihan bahan kontrol hanya kategori yang sesuai');
   await B.selectOption('[data-lvbhp="0"]', String(idN)); await B.waitForTimeout(400); await B.selectOption('[data-lvbhp="1"]', String(idP)); await B.waitForTimeout(400);
@@ -241,13 +247,29 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   await B.click('[data-act=reagenLot]'); await B.fill('#mrD', '2026-09-10'); await B.selectOption('#mrL', String(rgn.id)); await B.click('#mrOK'); await B.waitForTimeout(600);
   ok(/LOT reagen RG-NEW/.test(await B.content()) && (await B.evaluate(id => Core.byId(Core.S.sheets, id).reagenLot, sid)) === 'RG-NEW', 'Ganti LOT reagen dipilih dari daftar & ditandai di grafik');
   // lembar kedua: Hemoglobin 1 level → kondisi tidak ideal
-  await go(B, 'qc'); await B.selectOption('#nsParam', { label: 'Hemoglobin (Hematologi)' }); await B.selectOption('#nsAlat', { index: 1 }); await B.selectOption('#nsLv', '1'); await B.click('[data-act=newSheet]'); await B.waitForTimeout(600);
+  await go(B, 'qc'); await B.selectOption('#nsParam', { label: 'Hemoglobin (Hematologi)' }); await B.selectOption('#nsAlat', { index: 1 }); await B.waitForTimeout(200); await B.check('[data-nslv="Low"]'); await B.click('[data-act=newSheet]'); await B.waitForTimeout(600);
+  const hbSid = await B.evaluate(() => location.hash.slice(8));
   ok(/Level kontrol aktif 1 dari 3/.test(await txt(B)) && /tidak dapat dinilai/.test(await txt(B)), 'Lembar 1 level: kondisi tidak ideal + aturan tidak dapat dinilai');
   // ganti LOT kontrol pada lembar glukosa
   await go(B, 'lembar-' + sid); await B.waitForTimeout(400); await B.click('[data-act=newLot]'); await B.click('#mlOK'); await B.waitForTimeout(800);
   const newSid = await B.evaluate(() => location.hash.slice(8));
   ok(newSid !== sid && (await B.evaluate(id => Core.byId(Core.S.sheets, id).status, sid)) === 'ditutup', 'Ganti LOT kontrol: lembar lama ditutup, lembar baru dibuka');
   ok(await B.evaluate(id => Core.byId(Core.S.sheets, id).levels.every(l => !l.bhpId && !l.lot && l.mean == null), newSid), 'Lembar baru: bahan kontrol dipilih ulang, mean/SD kosong');
+  // hapus lembar kerja (permanen): bulan berjalan ATAU belum berganti lot; PIN + alasan
+  const dbq = sql => require('child_process').execFileSync('php', ['-r', '$d=new PDO("sqlite:/tmp/sp/db.sqlite"); echo $d->query($argv[1])->fetchColumn();', sql]).toString().trim();
+  await go(B, 'lembar-' + hbSid); await B.waitForTimeout(500);
+  await B.click('[data-act=sheetDelete]'); ok(/Hemoglobin · Hematology analyzer B beserta 0 hasil harian/.test(await txt(B)), 'Dialog hapus menyebut lembar & jumlah hasil');
+  await B.fill('#shDelWhy', 'pendek'); ok(await B.isDisabled('#shDelOK'), 'Alasan hapus minimal 10 karakter');
+  await B.fill('#shDelWhy', 'Salah pilih level kontrol.'); await B.click('#shDelOK'); await B.waitForTimeout(700);
+  ok(/Lembar kerja dihapus\./.test(await B.evaluate(() => [...document.querySelectorAll('.toast')].map(x => x.textContent).join(' '))) && !(await B.evaluate(id => Core.byId(Core.S.sheets, id), hbSid)) && dbq(`SELECT COUNT(*) FROM sheets WHERE id=${hbSid}`) === '0', 'Lembar dihapus permanen');
+  ok(/Salah pilih level kontrol/.test(dbq(`SELECT detail FROM audit_log WHERE action='sheet_delete' ORDER BY id DESC LIMIT 1`)) && /Ani ATLM/.test(dbq(`SELECT detail FROM audit_log WHERE action='sheet_delete' ORDER BY id DESC LIMIT 1`)), 'Penghapusan tercatat di audit (alasan & personel)');
+  dbq(`UPDATE sheets SET created_at='2026-01-15' WHERE id=${sid}`);
+  const dLama = await api(B, 'sheet_delete', { sheetId: +sid, alasan: 'Uji lembar lama berganti lot.' });
+  ok(!dLama.ok && /sudah berganti lot/.test(dLama.e), 'Lembar bulan lalu yang sudah berganti lot tidak dapat dihapus');
+  await B.reload(); await B.waitForTimeout(500); await go(B, 'lembar-' + sid); await B.waitForTimeout(400); ok(!(await B.locator('[data-act=sheetDelete]').count()), 'Tombol hapus tidak tampil untuk lembar tersebut');
+  dbq(`UPDATE sheets SET created_at='2026-01-15' WHERE id=${newSid}`);
+  await B.reload(); await B.waitForTimeout(500); await go(B, 'lembar-' + newSid); await B.waitForTimeout(400); ok((await B.locator('[data-act=sheetDelete]').count()) === 1, 'Lembar bulan lalu yang belum berganti lot tetap dapat dihapus');
+  dbq(`UPDATE sheets SET created_at=date('now') WHERE id IN (${sid},${newSid})`);
 
   // ---- Pembina
   const P = await newPage();
@@ -326,6 +348,12 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   ok(/mesin Westgard: setara Excel \+ skenario paper\s+OK/.test(stt) && /tabel lengkap\s+OK/.test(stt), 'Uji mandiri: mesin & tabel OK');
   await A.screenshot({ path: '/tmp/sp/admin.png', fullPage: true });
   await go(P, 'lembar-' + sid); await P.waitForTimeout(500); await P.screenshot({ path: '/tmp/sp/pembina_lembar.png', fullPage: true });
+  // hapus lembar berisi hasil, kasus & komentar: semuanya ikut terhapus, tautan lot berikutnya dilepas
+  const nRun = dbq(`SELECT COUNT(*) FROM runs WHERE sheet_id=${sid}`), nCase = dbq(`SELECT COUNT(*) FROM cases WHERE sheet_id=${sid}`);
+  await api(Y, 'petugas_masuk', { personelId: +perId, pin: '864200' });
+  const dAll = await api(Y, 'sheet_delete', { sheetId: +sid, alasan: 'Uji hapus lembar berisi hasil.' });
+  ok(dAll.ok && +nRun > 0 && +nCase > 0 && dbq(`SELECT COUNT(*) FROM runs WHERE sheet_id=${sid}`) === '0' && dbq(`SELECT COUNT(*) FROM cases WHERE sheet_id=${sid}`) === '0' && dbq(`SELECT COUNT(*) FROM comments WHERE target='sheet' AND target_id=${sid}`) === '0' && dbq(`SELECT COUNT(*) FROM notifs WHERE link='lembar-${sid}'`) === '0' && dbq(`SELECT prev_id IS NULL FROM sheets WHERE id=${newSid}`) === '1', 'Hapus lembar: hasil, kasus, komentar, notifikasi ikut terhapus; lembar lanjutan tetap ada');
+  ok(!(await api(P, 'sheet_delete', { sheetId: +newSid, alasan: 'Pembina mencoba hapus.' })).ok, 'Pembina tidak dapat menghapus lembar');
   console.log(errors.length ? 'GALAT JS:\n' + errors.join('\n') : 'Tanpa galat JavaScript');
   console.log(`pemeriksaan: ${n}, gagal: ${fail}`);
   await browser.close();
