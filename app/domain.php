@@ -83,14 +83,14 @@ function sheet_sync(int $sheetId, bool $silent = false): array
                 ]);
                 if (!$silent) {
                     $txt = t('notif.kasus_baru', ['jenis' => t('kasus.jenis.' . $type), 'param' => param_name((int)$sh['param_id']), 'tgl' => $e['run']['date'], 'indikasi' => $e['indication'], 'pkm' => pkm_name((int)$sh['puskesmas_id'])]);
-                    notify('pembina', $txt, 'kasus-' . $cid);
+                    notify_pembina((int)$sh['puskesmas_id'], $txt, 'kasus-' . $cid);
                     notify('pkm:' . $sh['puskesmas_id'], $txt, 'kasus-' . $cid);
                 }
             } elseif (!$viol && $existing && $existing['state'] !== 'Ditutup') {
                 $log = jdec($existing['log']);
                 $log[] = ['at' => now_str(), 'by' => t('sistem.nama'), 'text' => t('kasus.log_dibatalkan')];
                 q("UPDATE cases SET state = 'Dibatalkan', log = ? WHERE id = ?", [jenc($log), $existing['id']]);
-                if (!$silent) notify('pembina', t('notif.kasus_batal', ['id' => $existing['id'], 'pkm' => pkm_name((int)$sh['puskesmas_id'])]), 'kasus-' . $existing['id']);
+                if (!$silent) notify_pembina((int)$sh['puskesmas_id'], t('notif.kasus_batal', ['id' => $existing['id'], 'pkm' => pkm_name((int)$sh['puskesmas_id'])]), 'kasus-' . $existing['id']);
             }
         }
         $pdo->commit();
@@ -127,6 +127,63 @@ function notif_key_for(array $u): string
 {
     return $u['role'] === 'binaan' ? 'pkm:' . $u['puskesmas_id'] : $u['role'];
 }
+/** Notifikasi untuk pembina pilihan laboratorium binaan saja (bukan seluruh pembina) */
+function notify_pembina(int $pkmId, string $text, string $link = ''): void
+{
+    foreach (pembina_of($pkmId) as $uid) notify('u:' . $uid, $text, $link);
+}
+/** Id laboratorium yang dirujuk tautan notifikasi (kasus-N, lembar-N, pkm-N); null bila tidak dikenali */
+function notif_pkm(string $link, array &$cache): ?int
+{
+    if (!preg_match('/^(kasus|lembar|pkm)-(\d+)$/', $link, $m)) return null;
+    if ($m[1] === 'pkm') return (int)$m[2];
+    $tb = $m[1] === 'kasus' ? 'cases' : 'sheets';
+    $k = $tb . ':' . $m[2];
+    if (!array_key_exists($k, $cache)) { $v = qval("SELECT puskesmas_id FROM $tb WHERE id = ?", [(int)$m[2]]); $cache[$k] = $v === null ? null : (int)$v; }
+    return $cache[$k];
+}
+/** Notifikasi yang boleh dilihat akun: pembina hanya untuk laboratorium yang memilihnya (termasuk notifikasi bersama versi lama) */
+function notif_rows(array $u, int $limit = 300): array
+{
+    if ($u['role'] !== 'pembina')
+        return qall('SELECT n.*, (SELECT COUNT(*) FROM notif_reads r WHERE r.notif_id = n.id AND r.user_id = ?) AS rd FROM notifs n WHERE n.to_key = ? ORDER BY n.id DESC LIMIT ' . $limit, [$u['id'], notif_key_for($u)]);
+    $ok = array_flip(pembina_pkm_ids((int)$u['id']));
+    if (!$ok) return [];
+    $out = []; $cache = [];
+    foreach (qall("SELECT n.*, (SELECT COUNT(*) FROM notif_reads r WHERE r.notif_id = n.id AND r.user_id = ?) AS rd FROM notifs n WHERE n.to_key IN ('pembina', ?) ORDER BY n.id DESC", [$u['id'], 'u:' . $u['id']]) as $n) {
+        $pk = notif_pkm((string)$n['link'], $cache);
+        if ($pk === null || !isset($ok[$pk])) continue;
+        $out[] = $n;
+        if (count($out) >= $limit) break;
+    }
+    return $out;
+}
+function notif_visible(array $u, array $n): bool
+{
+    if ($u['role'] !== 'pembina') return $n['to_key'] === notif_key_for($u);
+    if ($n['to_key'] !== 'pembina' && $n['to_key'] !== 'u:' . $u['id']) return false;
+    $cache = [];
+    $pk = notif_pkm((string)$n['link'], $cache);
+    return $pk !== null && in_array($pk, pembina_pkm_ids((int)$u['id']), true);
+}
+
+/* ---------- Pembina pilihan (maks. 2 per laboratorium binaan) ---------- */
+/** Id akun pembina pilihan laboratorium, per slot [1 => id, 2 => id] */
+function pembina_slots(int $pkmId): array
+{
+    $o = [];
+    foreach (qall('SELECT slot, user_id FROM pembina_pilih WHERE puskesmas_id = ? ORDER BY slot', [$pkmId]) as $r) $o[(int)$r['slot']] = (int)$r['user_id'];
+    return $o;
+}
+function pembina_of(int $pkmId): array
+{
+    return array_values(array_unique(pembina_slots($pkmId)));
+}
+/** Id laboratorium binaan yang memilih pembina ini */
+function pembina_pkm_ids(int $uid): array
+{
+    return array_values(array_unique(array_map(fn($r) => (int)$r['puskesmas_id'], qall('SELECT puskesmas_id FROM pembina_pilih WHERE user_id = ?', [$uid]))));
+}
 
 /* ---------- Risiko ---------- */
 function latest_risk(int $pkmId, string $aspect, ?int $alatId): ?array
@@ -154,7 +211,7 @@ function case_log_add(array $c, string $text, string $by): void
     $log = jdec($c['log']);
     $log[] = ['at' => now_str(), 'by' => $by, 'text' => $text];
     q('UPDATE cases SET log = ? WHERE id = ?', [jenc($log), $c['id']]);
-    notify('pembina', t('notif.kasus_langkah', ['id' => $c['id'], 'pkm' => pkm_name((int)$c['puskesmas_id']), 'teks' => $text]), 'kasus-' . $c['id']);
+    notify_pembina((int)$c['puskesmas_id'], t('notif.kasus_langkah', ['id' => $c['id'], 'pkm' => pkm_name((int)$c['puskesmas_id']), 'teks' => $text]), 'kasus-' . $c['id']);
 }
 
 /* ---------- Bentuk data untuk klien ---------- */
@@ -221,17 +278,31 @@ function app_state(array $u): array
 {
     $role = $u['role'];
     $pk = $role === 'binaan' ? (int)$u['puskesmas_id'] : null;
+    // pembina: hanya laboratorium binaan yang memilihnya (data Sumber Daya Labkesmas = 0 tetap miliknya)
+    $vis = $role === 'pembina' ? pembina_pkm_ids((int)$u['id']) : null;
+    $inV = $vis === null ? '' : implode(',', array_map('intval', $vis ?: [-1]));
+    $inSD = $vis === null ? '' : implode(',', array_map('intval', array_merge([0], $vis)));
     $S = [
         'me' => out_user($u),
         'settings' => ['tampilan' => setting('tampilan', []), 'rules' => rules_enabled(), 'k' => (float)setting('k', 2)],
         'params' => array_map(function ($p) { $o = out_param($p); $o['spec'] = tea_spec($p); return $o; }, qall('SELECT * FROM params ORDER BY kategori, id')),
     ];
     $S['pkms'] = array_map(fn($p) => ['id' => (int)$p['id'], 'kode' => $p['kode'], 'name' => $p['nama'], 'active' => (bool)$p['aktif']],
-        $pk ? qall('SELECT * FROM puskesmas WHERE id = ?', [$pk]) : qall('SELECT * FROM puskesmas ORDER BY kode'));
-    $S['alats'] = array_map('out_alat', $pk ? qall('SELECT * FROM alat WHERE puskesmas_id = ? ORDER BY id', [$pk]) : qall('SELECT * FROM alat ORDER BY puskesmas_id, id'));
-    $S['personel'] = out_personel_list($pk ? qall('SELECT * FROM personel WHERE puskesmas_id = ? ORDER BY id', [$pk]) : qall('SELECT * FROM personel ORDER BY puskesmas_id, id'));
+        $pk ? qall('SELECT * FROM puskesmas WHERE id = ?', [$pk]) : ($vis !== null ? qall("SELECT * FROM puskesmas WHERE id IN ($inV) ORDER BY kode") : qall('SELECT * FROM puskesmas ORDER BY kode')));
+    if ($role === 'admin' || $role === 'binaan') {
+        // pembina pilihan per laboratorium + daftar pembina yang dapat dipilih
+        $pil = [];
+        foreach (qall('SELECT puskesmas_id, slot, user_id FROM pembina_pilih') as $r) $pil[(int)$r['puskesmas_id']][(int)$r['slot']] = (int)$r['user_id'];
+        foreach ($S['pkms'] as &$p) $p['pembina'] = [$pil[$p['id']][1] ?? null, $pil[$p['id']][2] ?? null];
+        unset($p);
+        $dipilih = $pk ? array_filter($pil[$pk] ?? []) : [];
+        $S['pembinaOpsi'] = array_map(fn($x) => ['id' => (int)$x['id'], 'name' => $x['nama'], 'active' => (bool)$x['aktif']],
+            array_values(array_filter(qall("SELECT id, nama, aktif FROM users WHERE role = 'pembina' ORDER BY nama, id"), fn($x) => $x['aktif'] || $role === 'admin' || in_array((int)$x['id'], $dipilih, true))));
+    }
+    $S['alats'] = array_map('out_alat', $pk ? qall('SELECT * FROM alat WHERE puskesmas_id = ? ORDER BY id', [$pk]) : ($vis !== null ? qall("SELECT * FROM alat WHERE puskesmas_id IN ($inSD) ORDER BY puskesmas_id, id") : qall('SELECT * FROM alat ORDER BY puskesmas_id, id')));
+    $S['personel'] = out_personel_list($pk ? qall('SELECT * FROM personel WHERE puskesmas_id = ? ORDER BY id', [$pk]) : ($vis !== null ? qall("SELECT * FROM personel WHERE puskesmas_id IN ($inSD) ORDER BY puskesmas_id, id") : qall('SELECT * FROM personel ORDER BY puskesmas_id, id')));
     $used = bhp_used_ids($pk);
-    $S['bhp'] = array_map(fn($b) => out_bhp($b, isset($used[(int)$b['id']])), $pk ? qall('SELECT * FROM bhp WHERE puskesmas_id = ? ORDER BY jenis, nama, id', [$pk]) : qall('SELECT * FROM bhp ORDER BY puskesmas_id, jenis, nama, id'));
+    $S['bhp'] = array_map(fn($b) => out_bhp($b, isset($used[(int)$b['id']])), $pk ? qall('SELECT * FROM bhp WHERE puskesmas_id = ? ORDER BY jenis, nama, id', [$pk]) : ($vis !== null ? qall("SELECT * FROM bhp WHERE puskesmas_id IN ($inSD) ORDER BY puskesmas_id, jenis, nama, id") : qall('SELECT * FROM bhp ORDER BY puskesmas_id, jenis, nama, id')));
     $S['setup'] = $role === 'binaan' ? setup_status($pk) : null;
     if ($role === 'binaan') { $pa = petugas_aktif($u); $S['petugas'] = $pa ? ['id' => $pa['id'], 'name' => $pa['nama'], 'idleMin' => intdiv(PETUGAS_IDLE_DETIK, 60)] : null; $S['petugasIdleMin'] = intdiv(PETUGAS_IDLE_DETIK, 60); }
     if ($role === 'admin') {
@@ -239,16 +310,14 @@ function app_state(array $u): array
         $S['sheets'] = []; $S['cases'] = []; $S['risks'] = [];
     } else {
         $S['users'] = [];
-        $sheets = $pk ? qall('SELECT * FROM sheets WHERE puskesmas_id = ? ORDER BY id', [$pk]) : qall('SELECT * FROM sheets ORDER BY puskesmas_id, id');
+        $sheets = $pk ? qall('SELECT * FROM sheets WHERE puskesmas_id = ? ORDER BY id', [$pk]) : qall("SELECT * FROM sheets WHERE puskesmas_id IN ($inV) ORDER BY puskesmas_id, id");
         $sum = sheet_summaries(array_map(fn($s) => (int)$s['id'], $sheets));
         $S['sheets'] = array_map(function ($s) use ($sum) { return out_sheet($s) + ['summary' => $sum[(int)$s['id']]]; }, $sheets);
-        $cases = $pk ? qall('SELECT * FROM cases WHERE puskesmas_id = ? ORDER BY id', [$pk]) : qall('SELECT * FROM cases ORDER BY id');
+        $cases = $pk ? qall('SELECT * FROM cases WHERE puskesmas_id = ? ORDER BY id', [$pk]) : qall("SELECT * FROM cases WHERE puskesmas_id IN ($inV) ORDER BY id");
         $S['cases'] = array_map('out_case', $cases);
-        $S['risks'] = array_map('out_risk', $pk ? qall('SELECT * FROM risks WHERE puskesmas_id = ? ORDER BY tgl, id', [$pk]) : qall('SELECT * FROM risks ORDER BY tgl, id'));
+        $S['risks'] = array_map('out_risk', $pk ? qall('SELECT * FROM risks WHERE puskesmas_id = ? ORDER BY tgl, id', [$pk]) : qall("SELECT * FROM risks WHERE puskesmas_id IN ($inV) ORDER BY tgl, id"));
     }
-    $key = notif_key_for($u);
-    $S['notifs'] = array_map(fn($n) => ['id' => (int)$n['id'], 'at' => $n['at'], 'text' => $n['body'], 'link' => (string)$n['link'], 'read' => (bool)$n['rd']],
-        qall('SELECT n.*, (SELECT COUNT(*) FROM notif_reads r WHERE r.notif_id = n.id AND r.user_id = ?) AS rd FROM notifs n WHERE n.to_key = ? ORDER BY n.id DESC LIMIT 300', [$u['id'], $key]));
+    $S['notifs'] = array_map(fn($n) => ['id' => (int)$n['id'], 'at' => $n['at'], 'text' => $n['body'], 'link' => (string)$n['link'], 'read' => (bool)$n['rd']], notif_rows($u));
     $kopKey = $role === 'binaan' ? 'pkm:' . $pk : ($role === 'pembina' ? 'pembina' : null);
     $S['kop'] = $kopKey ? kop_meta($kopKey) : null;
     if ($role === 'binaan') $S['blUrl'] = bl_url();
@@ -262,10 +331,10 @@ function kop_meta(string $key): ?array
     return ['key' => $key, 'info' => jdec($k['info']), 'updated' => $k['updated_at'], 'v' => substr(sha1($k['updated_at'] . $k['file']), 0, 8)];
 }
 
-/** Hak akses lembar: binaan hanya miliknya; pembina semua; admin tidak */
+/** Hak akses lembar: binaan hanya miliknya; pembina hanya laboratorium yang memilihnya; admin tidak */
 function can_view_pkm(array $u, int $pkmId): bool
 {
-    if ($u['role'] === 'pembina') return true;
+    if ($u['role'] === 'pembina') return in_array($pkmId, pembina_pkm_ids((int)$u['id']), true);
     return $u['role'] === 'binaan' && (int)$u['puskesmas_id'] === $pkmId;
 }
 
@@ -281,10 +350,11 @@ function sd_owner(array $u): ?int
     if ($u['role'] === 'pembina') return 0;
     return null;
 }
-/** Hak melihat data Sumber Daya: Admin & Pembina semua; Binaan hanya miliknya */
+/** Hak melihat data Sumber Daya: Admin semua; Pembina miliknya (Labkesmas) & laboratorium yang memilihnya; Binaan hanya miliknya */
 function sd_can_view(array $u, int $pkmId): bool
 {
-    if ($u['role'] === 'admin' || $u['role'] === 'pembina') return true;
+    if ($u['role'] === 'admin') return true;
+    if ($u['role'] === 'pembina') return $pkmId === 0 || in_array($pkmId, pembina_pkm_ids((int)$u['id']), true);
     return (int)$u['puskesmas_id'] === $pkmId;
 }
 

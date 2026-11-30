@@ -64,11 +64,11 @@ try {
         case 'notif_read':
             $id = int_in($d, 'id');
             $n = q1('SELECT * FROM notifs WHERE id = ?', [$id]);
-            need($n && $n['to_key'] === notif_key_for($u));
+            need($n && notif_visible($u, $n));
             if (!qval('SELECT COUNT(*) FROM notif_reads WHERE notif_id = ? AND user_id = ?', [$id, $u['id']])) sp_insert('notif_reads', ['notif_id' => $id, 'user_id' => $u['id']]);
             break;
         case 'notif_read_all':
-            foreach (qall('SELECT id FROM notifs WHERE to_key = ?', [notif_key_for($u)]) as $n)
+            foreach (notif_rows($u, 100000) as $n)
                 if (!qval('SELECT COUNT(*) FROM notif_reads WHERE notif_id = ? AND user_id = ?', [$n['id'], $u['id']])) sp_insert('notif_reads', ['notif_id' => $n['id'], 'user_id' => $u['id']]);
             break;
 
@@ -228,7 +228,7 @@ try {
                     foreach ($levels as &$l) { $l['bhpId'] = null; $l['control'] = ''; $l['lot'] = ''; $l['mean'] = null; $l['sd'] = null; $l['edPabrik'] = ''; $l['edBuka'] = ''; }
                     unset($l);
                     $nid = sp_insert('sheets', ['puskesmas_id' => $sh['puskesmas_id'], 'param_id' => $sh['param_id'], 'alat_id' => $sh['alat_id'], 'kategori' => $sh['kategori'], 'max_levels' => $sh['max_levels'], 'levels' => jenc($levels), 'metode' => $sh['metode'], 'reagen' => $sh['reagen'], 'reagen_lot' => $sh['reagen_lot'], 'reagen_bhp_id' => $sh['reagen_bhp_id'], 'satuan' => $sh['satuan'], 'status' => 'aktif', 'created_at' => today_str(), 'prev_id' => $sid, 'reagen_events' => '[]']);
-                    notify('pembina', t('notif.ganti_lot', ['pkm' => pkm_name((int)$sh['puskesmas_id']), 'matriks' => matrix_name($sh)]), 'lembar-' . $nid);
+                    notify_pembina((int)$sh['puskesmas_id'], t('notif.ganti_lot', ['pkm' => pkm_name((int)$sh['puskesmas_id']), 'matriks' => matrix_name($sh)]), 'lembar-' . $nid);
                     audit('new_lot', ['old' => $sid, 'new' => $nid]);
                     $result = ['id' => $nid];
                 } else {
@@ -260,7 +260,7 @@ try {
             need($txt !== '', 'galat.isi_pesan', 400);
             sp_insert('comments', ['target' => 'sheet', 'target_id' => $sh['id'], 'user_id' => $u['id'], 'role' => $role, 'nama' => $actor, 'at' => now_str(), 'body' => $txt]);
             if ($isP) notify('pkm:' . $sh['puskesmas_id'], t('notif.komentar_pembina', ['matriks' => matrix_name($sh), 'kutip' => mb_substr($txt, 0, 60)]), 'lembar-' . $sh['id']);
-            else notify('pembina', t('notif.tanggapan_binaan', ['pkm' => pkm_name((int)$sh['puskesmas_id']), 'matriks' => matrix_name($sh)]), 'lembar-' . $sh['id']);
+            else notify_pembina((int)$sh['puskesmas_id'], t('notif.tanggapan_binaan', ['pkm' => pkm_name((int)$sh['puskesmas_id']), 'matriks' => matrix_name($sh)]), 'lembar-' . $sh['id']);
             break;
 
         /* ---------- PIN personel & sesi petugas (akun laboratorium) ---------- */
@@ -307,7 +307,7 @@ try {
             need($txt !== '', 'galat.isi_pesan', 400);
             sp_insert('comments', ['target' => 'case', 'target_id' => $c['id'], 'user_id' => $u['id'], 'role' => $role, 'nama' => $actor, 'at' => now_str(), 'body' => $txt]);
             if ($isP) notify('pkm:' . $c['puskesmas_id'], t('notif.saran_pembina', ['id' => $c['id'], 'kutip' => mb_substr($txt, 0, 60)]), 'kasus-' . $c['id']);
-            else notify('pembina', t('notif.pesan_binaan', ['pkm' => pkm_name((int)$c['puskesmas_id']), 'id' => $c['id']]), 'kasus-' . $c['id']);
+            else notify_pembina((int)$c['puskesmas_id'], t('notif.pesan_binaan', ['pkm' => pkm_name((int)$c['puskesmas_id']), 'id' => $c['id']]), 'kasus-' . $c['id']);
             break;
         case 'case_mode':
         case 'case_close_warn':
@@ -540,6 +540,30 @@ try {
             if (qval('SELECT COUNT(*) FROM kops WHERE owner_key = ?', [$key])) q('UPDATE kops SET file = ?, info = ?, updated_at = ? WHERE owner_key = ?', [$file, jenc($meta), now_str(), $key]);
             else sp_insert('kops', ['owner_key' => $key, 'file' => $file, 'info' => jenc($meta), 'updated_at' => now_str()]);
             audit('kop_upload', ['key' => $key]);
+            break;
+
+        /* ---------- Pembina pilihan (maks. 2): oleh akun laboratorium binaan untuk dirinya, atau Admin untuk laboratorium mana pun ---------- */
+        case 'pembina_set':
+            need($isB || $isA);
+            $pkmId = $isB ? (int)$u['puskesmas_id'] : int_in($d, 'pkmId');
+            need((bool)qval('SELECT COUNT(*) FROM puskesmas WHERE id = ?', [$pkmId]), 'galat.data_tidak_valid', 400);
+            $lama = pembina_slots($pkmId);
+            $baru = [];
+            foreach ([1, 2] as $sl) {
+                $v = (int)($d['p' . $sl] ?? 0);
+                if (!$v) continue;
+                // pilihan yang sudah tersimpan tetap sah walau akunnya kini nonaktif; pilihan baru harus akun pembina aktif
+                need((bool)qval("SELECT COUNT(*) FROM users WHERE id = ? AND role = 'pembina' AND (aktif = 1 OR ? = 1)", [$v, ($lama[$sl] ?? 0) === $v || $isA ? 1 : 0]), 'galat.data_tidak_valid', 400);
+                $baru[$sl] = $v;
+            }
+            need(count($baru) < 2 || $baru[1] !== $baru[2], 'galat.pembina_sama', 400);
+            sp_db()->beginTransaction();
+            q('DELETE FROM pembina_pilih WHERE puskesmas_id = ?', [$pkmId]);
+            foreach ($baru as $sl => $v) sp_insert('pembina_pilih', ['puskesmas_id' => $pkmId, 'slot' => $sl, 'user_id' => $v, 'at' => now_str()]);
+            sp_db()->commit();
+            foreach (array_diff(array_unique(array_values($baru)), array_values($lama)) as $v)
+                notify('u:' . $v, t('notif.dipilih_pembina', ['lab' => pkm_name($pkmId)]), 'pkm-' . $pkmId);
+            audit('pembina_set', ['pkm' => $pkmId, 'lama' => array_values($lama), 'baru' => $baru]);
             break;
 
         /* ---------- Administrator ---------- */

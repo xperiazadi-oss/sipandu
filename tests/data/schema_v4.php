@@ -115,7 +115,7 @@ function sp_migrate_data(int $from): void
         // nama sementara "Puskesmas Binaan NN" → nama resmi; hanya bila belum diganti Admin
         foreach (SP_PKM_NAMA as $i => $nm) {
             $kode = sprintf('P%02d', $i + 1);
-            $tmp = t('seed.nama_pkm', ['n' => sprintf('%02d', $i + 1)]);
+            $tmp = 'Puskesmas Binaan ' . sprintf('%02d', $i + 1);
             $p = q1('SELECT * FROM puskesmas WHERE kode = ? AND nama = ?', [$kode, $tmp]);
             if (!$p) continue;
             $baru = 'Puskesmas ' . $nm;

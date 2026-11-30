@@ -56,6 +56,8 @@ function sp_schema_sql(string $driver): array
     $s[] = "CREATE TABLE IF NOT EXISTS risks (id $pk, puskesmas_id INT NOT NULL, aspect VARCHAR(12) NOT NULL, alat_id INT NULL, tgl VARCHAR(10) NOT NULL, by_name VARCHAR(150) NULL, items $txt NOT NULL)$eng";
     $s[] = "CREATE INDEX idx_risks_pkm ON risks (puskesmas_id, aspect)";
     $s[] = "CREATE TABLE IF NOT EXISTS kops (owner_key VARCHAR(20) PRIMARY KEY, file VARCHAR(100) NOT NULL, info $txt NULL, updated_at VARCHAR(19) NULL)$eng";
+    // pembina pilihan laboratorium binaan (maksimal 2: slot 1 dan 2)
+    $s[] = "CREATE TABLE IF NOT EXISTS pembina_pilih (puskesmas_id INT NOT NULL, slot INT NOT NULL, user_id INT NOT NULL, at VARCHAR(19) NULL, PRIMARY KEY (puskesmas_id, slot))$eng";
     $s[] = "CREATE TABLE IF NOT EXISTS audit_log (id $pk, at VARCHAR(19) NOT NULL, user_id INT NULL, action VARCHAR(60) NOT NULL, detail $txt NULL, ip VARCHAR(45) NULL)$eng";
     $s[] = "CREATE TABLE IF NOT EXISTS login_attempts (id $pk, username VARCHAR(60) NULL, ip VARCHAR(45) NULL, at VARCHAR(19) NOT NULL, ok INT NOT NULL)$eng";
     $s[] = "CREATE INDEX idx_login_at ON login_attempts (at)";
@@ -74,7 +76,7 @@ function sp_create_schema(PDO $pdo, string $driver): void
 }
 
 /** Versi skema saat ini; dinaikkan setiap ada kolom/tabel baru */
-const SP_SCHEMA_VERSION = 8;
+const SP_SCHEMA_VERSION = 9;
 
 /** Kolom yang ditambahkan setelah versi 1 (untuk basis data yang sudah terpasang) */
 function sp_added_columns(string $driver): array
@@ -109,7 +111,7 @@ function sp_migrate(PDO $pdo, string $driver): void
 /** Tabel yang wajib ada (dipakai uji mandiri) */
 function sp_required_tables(): array
 {
-    return ['settings', 'puskesmas', 'users', 'params', 'alat', 'sheets', 'runs', 'comments', 'cases', 'notifs', 'notif_reads', 'risks', 'kops', 'audit_log', 'login_attempts', 'personel', 'personel_foto', 'bhp', 'bl_users', 'bl_audit', 'bl_laporan', 'bl_dok', 'bl_jenis_dok', 'bl_keg', 'bl_seg', 'bl_peserta', 'bl_soal', 'bl_jawab', 'bl_selesai', 'bl_aspek', 'bl_nilai', 'bl_materi', 'bl_eval', 'bl_profil'];
+    return ['settings', 'puskesmas', 'users', 'params', 'alat', 'sheets', 'runs', 'comments', 'cases', 'notifs', 'notif_reads', 'risks', 'kops', 'pembina_pilih', 'audit_log', 'login_attempts', 'personel', 'personel_foto', 'bhp', 'bl_users', 'bl_audit', 'bl_laporan', 'bl_dok', 'bl_jenis_dok', 'bl_keg', 'bl_seg', 'bl_peserta', 'bl_soal', 'bl_jawab', 'bl_selesai', 'bl_aspek', 'bl_nilai', 'bl_materi', 'bl_eval', 'bl_profil'];
 }
 
 /** Nama resmi 27 Puskesmas (urut abjad = kode P01–P27) */
@@ -132,7 +134,7 @@ function sp_migrate_data(int $from): void
         // nama sementara "Puskesmas Binaan NN" → nama resmi; hanya bila belum diganti Admin
         foreach (SP_PKM_NAMA as $i => $nm) {
             $kode = sprintf('P%02d', $i + 1);
-            $tmp = t('seed.nama_pkm', ['n' => sprintf('%02d', $i + 1)]);
+            $tmp = 'Puskesmas Binaan ' . sprintf('%02d', $i + 1);   // nama sementara versi lama (tetap, untuk pencocokan)
             $p = q1('SELECT * FROM puskesmas WHERE kode = ? AND nama = ?', [$kode, $tmp]);
             if (!$p) continue;
             $baru = 'Puskesmas ' . $nm;

@@ -89,9 +89,18 @@ var App = (function () {
     var u = C.me(), shs = C.S.sheets.filter(function (s) { return s.status === 'aktif'; }), cases = openCases();
     var h = '<h2>' + esc(t('beranda.judul_binaan', { pkm: C.pkm(u.pkmId).name })) + '</h2><div class="grid g3" style="margin-bottom:16px">' + kpi(shs.length, t('beranda.lembar_aktif')) + kpi(cases.length, t('beranda.kasus_terbuka')) + kpi((C.S.notifs || []).filter(function (n) { return !n.read; }).length, t('beranda.notif_baru')) + '</div>';
     if (!C.S.kop) h += '<div class="note">' + esc(t('kop.belum_binaan')) + ' <a href="#kop">' + esc(t('menu.kop')) + '</a></div>';
+    var pb = C.pkm(u.pkmId).pembina || [];
+    if (!pb[0] && !pb[1]) h += '<div class="note">' + esc(t('beranda.pembina_belum')) + '</div>';
+    h += '<div class="card"><h3>' + esc(t('beranda.pembina_saya')) + '</h3><p class="small muted">' + esc(t('beranda.pembina_ket')) + '</p><div class="form">' +
+      [1, 2].map(function (sl) { return '<label class="f">' + esc(t('beranda.pembina_' + sl)) + pembinaSel(u.pkmId, sl, pb[sl - 1]) + '</label>'; }).join('') + '</div></div>';
     h += '<div class="card"><h3>' + esc(t('beranda.kasus_tindak')) + '</h3>' + caseTable(cases) + '</div>';
     h += '<div class="card"><h3>' + esc(t('beranda.status_lembar')) + '</h3>' + sheetTable(shs) + '</div>';
     return h;
+  }
+  /* pilihan pembina (maks. 2) per laboratorium binaan: slot 1/2 */
+  function pembinaSel(pkmId, slot, cur) {
+    return '<select class="inp" data-pbpkm="' + pkmId + '" data-slot="' + slot + '">' + opt('', t('beranda.pembina_kosong'), !cur) +
+      (C.S.pembinaOpsi || []).map(function (x) { return opt(x.id, x.name, String(x.id) === String(cur)); }).join('') + '</select>';
   }
   function homePembina() {
     var cases = openCases(), kons = cases.filter(function (c) { return c.mode === 'konsultasi'; });
@@ -523,9 +532,9 @@ var App = (function () {
     var h = '<h2>' + esc(t('menu.pengguna')) + '</h2><p class="muted">' + esc(t('admin.pengguna_ket')) + '</p>';
     h += '<div class="card"><h3>' + esc(t('admin.tambah_akun')) + '</h3><div class="form"><label class="f">' + esc(t('admin.peran')) + '<select id="nuRole">' + opt('binaan', t('peran.binaan')) + opt('pembina', t('peran.pembina')) + '</select></label><label class="f">' + esc(t('admin.nama')) + '<input class="inp" id="nuName"></label><label class="f">' + esc(t('admin.username')) + '<input class="inp" id="nuUser" placeholder="' + esc(t('admin.ph_username')) + '"></label><label class="f">' + esc(t('admin.pkm_binaan')) + '<select id="nuPkm">' + pkOpts() + opt('lain', t('admin.lainnya')) + '</select></label><label class="f" id="nuLainBox" style="display:none">' + esc(t('admin.nama_lab_lain')) + '<input class="inp" id="nuPkmLain" maxlength="150"></label><label class="f">' + esc(t('admin.nip')) + '<input class="inp" id="nuNip"></label><label class="f">' + esc(t('admin.jabatan')) + '<input class="inp" id="nuJab"></label><div><button class="btn" data-act="userAdd">' + esc(t('admin.tombol_tambah_akun')) + '</button></div></div><p class="small muted">' + esc(t('admin.ket_tambah_akun')) + '</p></div>';
     h += '<div class="row" style="margin:10px 0"><span class="sp"></span><button class="btn o" data-act="userResetAll">' + esc(t('admin.reset_semua')) + '</button></div>';
-    h += '<div class="tbl"><table><tr><th>' + esc(t('admin.peran')) + '</th><th>' + esc(t('admin.nama')) + '</th><th>' + esc(t('admin.username')) + '</th><th>' + esc(t('admin.pkm_binaan_kol')) + '</th><th>' + esc(t('admin.nip')) + '</th><th>' + esc(t('admin.jabatan')) + '</th><th>' + esc(t('admin.status')) + '</th><th>' + esc(t('admin.masuk_terakhir')) + '</th><th></th></tr>' + us.map(function (x) {
+    h += '<div class="tbl"><table><tr><th>' + esc(t('admin.peran')) + '</th><th>' + esc(t('admin.nama')) + '</th><th>' + esc(t('admin.username')) + '</th><th>' + esc(t('admin.pkm_binaan_kol')) + '</th><th>' + esc(t('admin.pembina_kol')) + '</th><th>' + esc(t('admin.nip')) + '</th><th>' + esc(t('admin.jabatan')) + '</th><th>' + esc(t('admin.status')) + '</th><th>' + esc(t('admin.masuk_terakhir')) + '</th><th></th></tr>' + us.map(function (x) {
       var adm = x.role === 'admin';
-      return '<tr><td>' + esc(t('peran.' + x.role)) + '</td><td><input class="cell" data-user="' + x.id + '" data-k="nama" value="' + esc(x.name) + '"></td><td><input class="cell" data-user="' + x.id + '" data-k="username" value="' + esc(x.username) + '"' + (adm ? ' disabled' : '') + '></td><td>' + (x.role === 'binaan' ? '<select class="inp" data-user="' + x.id + '" data-k="pkmId">' + pkOpts(x.pkmId) + '</select>' : '–') + '</td><td><input class="cell" data-user="' + x.id + '" data-k="nip" value="' + esc(x.nip) + '"></td><td><input class="cell" data-user="' + x.id + '" data-k="jabatan" value="' + esc(x.jabatan) + '"></td><td>' + (adm ? chip(t('admin.aktif'), 'ok') : '<label class="small"><input type="checkbox" data-act="userActive" data-id="' + x.id + '" ' + (x.active ? 'checked' : '') + '> ' + esc(t('admin.aktif')) + '</label>') + (x.mustChange ? ' ' + chip(t('admin.belum_ganti_sandi'), 'warn') : '') + '</td><td class="small">' + esc(x.lastLogin || '–') + '</td><td>' + (adm ? '' : '<button class="btn o s" data-act="resetPw" data-id="' + x.id + '">' + esc(t('admin.reset_sandi')) + '</button>') + '</td></tr>';
+      return '<tr><td>' + esc(t('peran.' + x.role)) + '</td><td><input class="cell" data-user="' + x.id + '" data-k="nama" value="' + esc(x.name) + '"></td><td><input class="cell" data-user="' + x.id + '" data-k="username" value="' + esc(x.username) + '"' + (adm ? ' disabled' : '') + '></td><td>' + (x.role === 'binaan' ? '<select class="inp" data-user="' + x.id + '" data-k="pkmId">' + pkOpts(x.pkmId) + '</select>' : '–') + '</td><td>' + (x.role === 'binaan' && x.pkmId != null ? '<div class="pbsel">' + pembinaSel(x.pkmId, 1, (C.pkm(x.pkmId).pembina || [])[0]) + pembinaSel(x.pkmId, 2, (C.pkm(x.pkmId).pembina || [])[1]) + '</div>' : '–') + '</td><td><input class="cell" data-user="' + x.id + '" data-k="nip" value="' + esc(x.nip) + '"></td><td><input class="cell" data-user="' + x.id + '" data-k="jabatan" value="' + esc(x.jabatan) + '"></td><td>' + (adm ? chip(t('admin.aktif'), 'ok') : '<label class="small"><input type="checkbox" data-act="userActive" data-id="' + x.id + '" ' + (x.active ? 'checked' : '') + '> ' + esc(t('admin.aktif')) + '</label>') + (x.mustChange ? ' ' + chip(t('admin.belum_ganti_sandi'), 'warn') : '') + '</td><td class="small">' + esc(x.lastLogin || '–') + '</td><td>' + (adm ? '' : '<button class="btn o s" data-act="resetPw" data-id="' + x.id + '">' + esc(t('admin.reset_sandi')) + '</button>') + '</td></tr>';
     }).join('') + '</table></div>';
     return h;
   }
@@ -692,6 +701,10 @@ var App = (function () {
       if (d.reason) { C.invalidate(id); return call('run_reason', { sheetId: +id, runId: +d.reason, v: el.value }); }
     }
     if (d.risk != null) { var it = ui.riskDraft.items[+d.risk]; it[d.k] = (d.k === 'L' || d.k === 'S') ? +el.value : el.value; if (d.k === 'L' || d.k === 'S') { keepScroll(); render(); } return; }
+    if (d.pbpkm != null) {
+      var box2 = el.closest('.pbsel, .form'), sv = function (sl) { var x = box2.querySelector('[data-slot="' + sl + '"]'); return x && x.value ? +x.value : 0; };
+      keepScroll(); return call('pembina_set', { pkmId: +d.pbpkm, p1: sv(1), p2: sv(2) }, t('umum.tersimpan'));
+    }
     if (d.user) { keepScroll(); return call('user_update', { id: +d.user, k: d.k, v: el.value }, t('umum.tersimpan')); }
     if (d.pkm) { keepScroll(); return call('pkm_update', { id: +d.pkm, name: el.value }, t('umum.tersimpan')); }
     if (d.par) { keepScroll(); return call('param_update', { id: +d.par, k: d.k, v: el.value }, ['specSrc', 'level', 'cvi', 'cvg', 'bvSrc', 'tea', 'teaSrc'].indexOf(d.k) >= 0 ? t('spek.diperbarui') : t('umum.tersimpan')); }

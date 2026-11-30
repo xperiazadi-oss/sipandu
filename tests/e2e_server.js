@@ -12,6 +12,7 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   const api = (p, a, d) => p.evaluate(([a, d]) => Core.api(a, d).then(r => ({ ok: true, r }), e => ({ ok: false, e: e.message })), [a, d]);
 
   // ---- Pemasangan
+  const dbqE = sql => require('child_process').execFileSync('php', ['-r', '$d=new PDO("sqlite:/tmp/sp/db.sqlite"); echo $d->query($argv[1])->fetchColumn();', sql]).toString().trim();
   const P0 = await newPage();
   await P0.goto(BASE + '/install.php?token=salah'); ok(/tidak valid/.test(await txt(P0)), 'Pemasangan tanpa token benar ditolak');
   await P0.goto(BASE + '/install.php?token=' + TOKEN);
@@ -144,6 +145,17 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   await go(B, 'risiko-alat-' + alH); await B.click('[data-act=riskSave]'); await B.waitForTimeout(400);
   ok(await B.evaluate(() => Core.S.setup.done), 'Akses penuh setelah SDM, Alat, dan Manajemen Risiko lengkap');
   await go(B, 'beranda'); ok(/Beranda · Puskesmas Baru Ilir/.test(await txt(B)) && !(await B.locator('.nav a.lock').count()), 'Beranda & semua menu terbuka');
+  // pembina pilihan (maks. 2)
+  ok(/Belum ada pembina yang dipilih\. Lembar kerja belum dapat dipantau pembina\./.test(await txt(B)) && /Pembina saya/.test(await txt(B)) && /Pilih paling banyak 2 pembina/.test(await txt(B)), 'Beranda binaan: kartu Pembina saya + pengingat belum memilih');
+  const pb1 = await B.evaluate(() => Core.S.pembinaOpsi.find(x => x.name === 'Pembina 1').id), pb2 = await B.evaluate(() => Core.S.pembinaOpsi.find(x => x.name === 'Pembina 2').id);
+  const nPbAktif = +dbqE(`SELECT COUNT(*) FROM users WHERE role='pembina' AND aktif=1`);
+  ok((await B.locator('[data-pbpkm][data-slot="1"] option').count()) === 1 + nPbAktif && nPbAktif >= 3, 'Pilihan pembina: "belum dipilih" + semua pembina aktif (' + nPbAktif + ')');
+  await B.selectOption('[data-pbpkm][data-slot="1"]', String(pb1)); await B.waitForTimeout(500);
+  await B.selectOption('[data-pbpkm][data-slot="2"]', String(pb1)); await B.waitForTimeout(500);
+  ok(/Pembina 1 dan Pembina 2 tidak boleh sama\./.test(await B.evaluate(() => [...document.querySelectorAll('.toast')].map(x => x.textContent).join(' '))) && JSON.stringify(await B.evaluate(() => Core.pkm(Core.me().pkmId).pembina)) === JSON.stringify([pb1, null]), 'Pembina 1 dan 2 tidak boleh sama; pilihan pertama tersimpan');
+  ok(!/Belum ada pembina yang dipilih/.test(await txt(B)), 'Pengingat hilang setelah memilih pembina');
+  await api(B, 'pembina_set', { pkmId: 2, p1: pb1 });
+  ok(dbqE(`SELECT COUNT(*) FROM pembina_pilih WHERE puskesmas_id=2`) === '0' && dbqE(`SELECT user_id FROM pembina_pilih WHERE puskesmas_id=1 AND slot=1`) === String(pb1), 'Binaan tidak bisa mengatur pembina laboratorium lain (pkmId diabaikan)');
   // alat baru tanpa penilaian risiko: akun tidak dikunci, alat belum bisa untuk QC
   const alX = (await api(B, 'alat_add', { name: 'Fotometer Cadangan', cat: 'Kimia' })).r.id;
   ok(await B.evaluate(() => Core.S.setup.done), 'Alat baru tanpa penilaian tidak mengunci akun kembali');
@@ -278,7 +290,12 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   const nn = await P.evaluate(() => Core.S.notifs.map(n => n.text));
   ok(nn.some(x => /^Tertolak – Glukosa/.test(x)) && nn.some(x => /Kasus #\d+ \(Puskesmas Baru Ilir\): Binaan memilih investigasi mandiri/.test(x)), 'Pembina menerima notifikasi pelanggaran & tiap langkah kasus');
   ok(nn.some(x => /menanggapi di lembar/.test(x)) && nn.some(x => /mengganti LOT kontrol/.test(x)), 'Pembina menerima notifikasi komentar & ganti LOT');
-  await go(P, 'pantau'); ok(/Puskesmas Baru Ilir/.test(await txt(P)) && /Puskesmas Uji 28/.test(await txt(P)), 'Pantauan Binaan memuat semua Puskesmas termasuk yang baru');
+  ok(nn.some(x => x === 'Puskesmas Baru Ilir memilih Anda sebagai pembina.'), 'Pembina menerima notifikasi saat dipilih');
+  await go(P, 'pantau'); ok(/Puskesmas Baru Ilir/.test(await txt(P)) && !/Puskesmas Uji 28/.test(await txt(P)) && !/Puskesmas Baru Tengah/.test(await txt(P)), 'Pantauan Binaan hanya memuat laboratorium yang memilih pembina ini');
+  await go(P, 'beranda'); ok(/1\s*Laboratorium binaan/.test(await txt(P)), 'Beranda Pembina: jumlah Laboratorium binaan = yang memilihnya');
+  const stP = await P.evaluate(() => ({ pk: Core.S.pkms.map(x => x.id), sh: Core.S.sheets.every(x => x.pkmId === 1), cs: Core.S.cases.every(x => x.pkmId === 1), rk: Core.S.risks.every(x => x.pkmId === 1), sd: [...Core.S.personel, ...Core.S.alats, ...Core.S.bhp].every(x => x.pkmId === 0 || x.pkmId === 1) }));
+  ok(JSON.stringify(stP.pk) === '[1]' && stP.sh && stP.cs && stP.rk && stP.sd, 'Status klien Pembina hanya berisi laboratorium yang memilihnya (+ Sumber Daya Labkesmas)');
+  ok((await P.evaluate(async () => (await fetch('kop.php?k=pkm:2')).status)) === 404, 'Pembina tidak bisa melihat kop laboratorium yang tidak memilihnya');
   await go(P, 'lembar-' + sid); await P.waitForTimeout(600);
   ok(/Mohon arahan/.test(await txt(P)) && !(await P.locator('#runV0').count()), 'Pembina melihat lembar binaan (baca saja) + komentar binaan');
   await P.fill('#cmt', 'Periksa kalibrasi.'); await P.click('[data-act=sheetCmt]'); await P.waitForTimeout(500);
@@ -318,6 +335,33 @@ const TOKEN = process.env.TOKEN || 'TOKEN-UJI-123';
   ok(st2.sheets === 0 && st2.cases === 0 && st2.own && st2.pkms === 1, 'Status klien Binaan hanya berisi data Puskesmasnya sendiri');
   const csrf = await B2.evaluate(async () => (await fetch('api.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ a: 'state' }) })).status);
   ok(csrf === 403, 'Permintaan tanpa token CSRF ditolak (403)');
+  // Admin mengatur pembina laboratorium lewat kolom Pembina di Pengguna & Akses
+  await A.reload(); await A.waitForTimeout(300); await go(A, 'pengguna');
+  ok(await A.evaluate(() => [...document.querySelectorAll('th')].some(th => th.textContent === 'Pembina')) && (await A.locator('tr:has(input[value="pkm02"]) [data-pbpkm][data-slot]').count()) === 2, 'Pengguna & Akses: kolom Pembina (2 pilihan) pada akun Binaan');
+  ok((await A.inputValue('tr:has(input[value="pkm01"]) [data-pbpkm][data-slot="1"]')) === String(pb1), 'Admin melihat pembina pilihan laboratorium');
+  await A.selectOption('tr:has(input[value="pkm02"]) [data-pbpkm][data-slot="2"]', String(pb2)); await A.waitForTimeout(600);
+  ok(dbqE(`SELECT user_id FROM pembina_pilih WHERE puskesmas_id=2 AND slot=2`) === String(pb2) && dbqE(`SELECT COUNT(*) FROM notifs WHERE to_key='u:${pb2}' AND body='Puskesmas Baru Tengah memilih Anda sebagai pembina.'`) === '1', 'Admin mengubah pembina laboratorium; pembina terpilih mendapat notifikasi');
+  ok(!(await api(B2, 'pembina_set', { p1: 999 })).ok && !(await api(P, 'pembina_set', { pkmId: 2, p1: pb1 })).ok, 'Pembina/akun tidak sah ditolak; Pembina tidak bisa mengatur pilihan');
+  await P.reload(); await P.waitForTimeout(400);
+  ok(!(await P.evaluate(() => Core.S.pkms.some(x => x.id === 2))), 'Pembina 1 tidak melihat laboratorium yang memilih Pembina 2');
+  // ganti pembina: pembina lama langsung kehilangan akses; riwayat komentar tetap
+  const nKom = await P.evaluate(() => Core.S.notifs.filter(n => /Puskesmas Baru Ilir/.test(n.text) || /^Tertolak/.test(n.text)).length);
+  await go(B, 'beranda'); await B.reload(); await B.waitForTimeout(500);
+  await B.selectOption('[data-pbpkm][data-slot="1"]', String(pb2)); await B.waitForTimeout(600);
+  const gP = await api(P, 'sheet_get', { id: +sid }); await P.reload(); await P.waitForTimeout(400);
+  ok(!gP.ok && !(await P.evaluate(() => Core.S.pkms.length)) && !(await P.evaluate(() => Core.S.notifs.some(n => /Puskesmas Baru Ilir|^Tertolak/.test(n.text)))) && nKom > 0, 'Setelah diganti: pembina lama tidak bisa membuka lembar, data, dan notifikasi laboratorium itu');
+  const cP = await api(P, 'sheet_comment', { sheetId: +sid, text: 'Masih bisa?' }), kP = await api(P, 'case_comment', { id: c2.id, text: 'Masih bisa?' });
+  ok(!cP.ok && !kP.ok, 'Pembina lama tidak bisa berkomentar/konsultasi');
+  ok((await P.evaluate(async () => (await fetch('kop.php?k=pkm:1')).status)) === 404 && (await P.evaluate(async f => (await fetch('foto.php?f=' + f)).status, fid)) === 404, 'Pembina lama tidak bisa melihat kop & foto personel laboratorium itu');
+  await B.selectOption('[data-pbpkm][data-slot="2"]', String(pb1)); await B.waitForTimeout(600);
+  const gP2 = await api(P, 'sheet_get', { id: +sid });
+  ok(gP2.ok && gP2.r.comments.some(c => c.text === 'Periksa kalibrasi.') && gP2.r.comments.some(c => /Mohon arahan/.test(c.text)), 'Dipilih kembali: akses pulih, riwayat komentar tetap');
+  const n0 = dbqE(`SELECT COUNT(*) FROM notifs WHERE to_key IN ('u:${pb1}','u:${pb2}') AND link='lembar-${sid}'`);
+  await go(B, 'lembar-' + sid); await B.waitForTimeout(500); await B.fill('#cmt', 'Tanggapan untuk kedua pembina.'); await B.click('[data-act=sheetCmt]'); await B.waitForTimeout(500);
+  ok(+dbqE(`SELECT COUNT(*) FROM notifs WHERE to_key IN ('u:${pb1}','u:${pb2}') AND link='lembar-${sid}'`) === +n0 + 2 && dbqE(`SELECT COUNT(*) FROM notifs WHERE to_key='pembina' AND id > (SELECT MAX(id)-5 FROM notifs)`) === '0', 'Komentar binaan hanya dikirim ke kedua pembina pilihannya');
+  await go(B, 'beranda'); await B.waitForTimeout(300);
+  await B.selectOption('[data-pbpkm][data-slot="2"]', ''); await B.waitForTimeout(500); await B.selectOption('[data-pbpkm][data-slot="1"]', String(pb1)); await B.waitForTimeout(600);
+  ok(JSON.stringify(await B.evaluate(() => Core.pkm(Core.me().pkmId).pembina)) === JSON.stringify([pb1, null]), 'Pilihan pembina dapat dikosongkan/diganti kapan saja');
   // binaan pkm01 melihat komentar & saran pembina + notifikasi
   await go(B, 'beranda'); await B.reload(); await B.waitForTimeout(500);
   const nb = await B.evaluate(() => Core.S.notifs.map(n => n.text));

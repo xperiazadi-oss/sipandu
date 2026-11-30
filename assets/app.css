@@ -149,3 +149,4 @@ select.cell:disabled,input.cell:disabled{color:inherit}
 .lamp-file{margin:6px 0}
 .lamp-thumbs{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .lamp-thumbs img{height:90px;border:1px solid #e3e8ea;border-radius:4px;background:#fff}
+.pbsel{display:flex;flex-direction:column;gap:4px;min-width:190px}
